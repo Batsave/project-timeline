@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
+
+- **Bill by feature**: new command and dashboard button that turn tracked time into an itemized statement per feature, with amounts, as Markdown and CSV.
+  - Work is grouped by a local Ollama model (README, commits, requests to the agents, file paths) or by commits without AI. The model only names and sorts; durations always come from tracked sessions.
+  - Overlapping sessions are billed once, reconstructed time is flagged, and unattributed time is listed separately.
+  - New settings: hourly rate, currency, billable time basis, rounding, Ollama model and address (this machine only; Ollama cloud models are excluded).
+
+## 1.3.1
+
+- Store each project's data in `.project-timeline/`, ignored locally by Git by default, with an option to make it visible for manual commits.
+- Import missing events from legacy global storage on project load and migrate older agent calculations before showing statistics.
+- Refresh the dashboard layout and load Git details in the background with caching.
+- Exclude tracking files from activity statistics and scope diagnostics to the current project.
+
+## 1.3.0
 
 Token and cost figures fixed, and stored history corrected automatically.
 

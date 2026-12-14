@@ -4,6 +4,7 @@ import {
   projectPathToClaudeSlug,
   isCwdUnder,
   normalizePathForCompare,
+  bestRepositoryForRoot,
 } from '../src/core/slug.js';
 
 test('B:\\quests -> b--quests (règle Claude Code réelle)', () => {
@@ -34,4 +35,11 @@ test('isCwdUnder : workspace lui-même et sous-dossier, casse Windows ignorée',
 
 test('normalizePathForCompare', () => {
   assert.equal(normalizePathForCompare('B:\\a\\b\\'), 'b:/a/b');
+});
+
+test('selects only the nearest Git repository containing the workspace', () => {
+  const repos = ['B:\\work', 'B:\\work\\app\\nested', 'B:\\work\\app', 'B:\\work\\app-other']
+    .map((fsPath) => ({ rootUri: { fsPath } }));
+  assert.equal(bestRepositoryForRoot(repos, 'b:\\WORK\\app\\src'), repos[2]);
+  assert.equal(bestRepositoryForRoot(repos, 'B:\\unrelated'), undefined);
 });

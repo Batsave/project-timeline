@@ -35,3 +35,13 @@ export function isCwdUnder(workspaceRoot: string, cwd: string): boolean {
   const c = normalizePathForCompare(cwd);
   return c === root || c.startsWith(root + '/');
 }
+
+/** Git repository containing the workspace; prefer the closest parent repo. */
+export function bestRepositoryForRoot<T extends { rootUri: { fsPath: string } }>(
+  repositories: T[],
+  workspaceRoot: string,
+): T | undefined {
+  return repositories
+    .filter((repo) => isCwdUnder(repo.rootUri.fsPath, workspaceRoot))
+    .sort((a, b) => normalizePathForCompare(b.rootUri.fsPath).length - normalizePathForCompare(a.rootUri.fsPath).length)[0];
+}

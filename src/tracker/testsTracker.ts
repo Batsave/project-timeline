@@ -36,7 +36,7 @@ export class TestsTracker {
 
     this.d.push(
       anyWin.onDidStartTerminalShellExecution((e: any) => this.onStart(e)),
-      anyWin.onDidEndTerminalShellExecution((e: any) => void this.onEnd(e)),
+      anyWin.onDidEndTerminalShellExecution((e: any) => void this.onEnd(e).catch((err) => log(`test tracking failed: ${err}`))),
     );
   }
 

@@ -6,7 +6,9 @@
  * process `git` lancé directement.
  */
 import * as vscode from 'vscode';
-import { log } from '../store/store.js';
+import { log, type Store } from '../store/store.js';
+import { bestRepositoryForRoot } from './slug.js';
+import { isTimelineDataFile } from './projectFiles.js';
 
 export interface GitFileStat {
   file: string;
@@ -22,6 +24,36 @@ export interface GitHistoryStats {
   /** fichiers les plus modifiés sur tout l'historique, triés par lignes touchées. */
   topFiles: GitFileStat[];
   commitsScanned: number;
+}
+
+interface GitStatsCache {
+  version: number;
+  root: string;
+  head: string;
+  stats: GitHistoryStats;
+}
+
+/** Reuse the expensive per-commit diff scan until the repository HEAD changes. */
+export async function cachedGitHistoryStats(
+  store: Store,
+  workspaceRoot: string,
+): Promise<GitHistoryStats | null> {
+  const ext = vscode.extensions.getExtension('vscode.git');
+  if (!ext) return null;
+  try {
+    const api = (ext.isActive ? ext.exports : await ext.activate()).getAPI(1);
+    const repo = bestRepositoryForRoot<any>(api.repositories, workspaceRoot);
+    if (!repo) return null;
+    const head = String(repo.state?.HEAD?.commit ?? '');
+    const cached = await store.loadGitHistoryCache();
+    if (head && cached?.version === 1 && cached.root === workspaceRoot.toLowerCase() && cached.head === head) return cached.stats;
+    const stats = await computeGitHistoryStats(workspaceRoot);
+    if (stats && head) await store.saveGitHistoryCache({ version: 1, root: workspaceRoot.toLowerCase(), head, stats } satisfies GitStatsCache);
+    return stats;
+  } catch (e) {
+    log(`cachedGitHistoryStats failed: ${e}`);
+    return null;
+  }
 }
 
 const EXT_TO_LANG: Record<string, string> = {
@@ -85,11 +117,7 @@ export async function computeGitHistoryStats(
   if (!ext) return null;
   try {
     const api = (ext.isActive ? ext.exports : await ext.activate()).getAPI(1);
-    const repo = api.repositories.find(
-      (r: any) =>
-        workspaceRoot.toLowerCase().startsWith(String(r.rootUri.fsPath).toLowerCase()) ||
-        String(r.rootUri.fsPath).toLowerCase().startsWith(workspaceRoot.toLowerCase()),
-    );
+    const repo = bestRepositoryForRoot<any>(api.repositories, workspaceRoot);
     if (!repo) return null;
 
     const commits: any[] = await repo.log({ maxEntries: maxCommits });
@@ -104,7 +132,7 @@ export async function computeGitHistoryStats(
         const changes: any[] = await repo.diffBetweenWithStats(parent, c.hash);
         for (const ch of changes) {
           const p = changePath(ch);
-          if (!p) continue;
+          if (!p || isTimelineDataFile(p)) continue;
           const insertions = ch.insertions ?? 0;
           const deletions = ch.deletions ?? 0;
           const rel = relToRoot(workspaceRoot, p);

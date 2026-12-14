@@ -2,7 +2,7 @@
   "name": "project-timeline",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "1.2.6",
+  "version": "1.4.0",
   "publisher": "bs-studio",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
@@ -63,11 +63,21 @@
       {
         "command": "projectTracker.recomputeRollups",
         "title": "%command.recomputeRollups.title%"
+      },
+      {
+        "command": "projectTracker.billByFeature",
+        "title": "%command.billByFeature.title%"
       }
     ],
     "configuration": {
       "title": "%configuration.title%",
       "properties": {
+        "projectTracker.storageMode": {
+          "type": "string",
+          "enum": ["projectIgnored", "projectTracked", "global"],
+          "default": "projectIgnored",
+          "description": "%configuration.storageMode.description%"
+        },
         "projectTracker.idleTimeoutMinutes": {
           "type": "number",
           "default": 10,
@@ -112,6 +122,46 @@
           "type": "string",
           "default": "",
           "description": "%configuration.codexSessionsDir.description%"
+        },
+        "projectTracker.billing.hourlyRate": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "%configuration.billing.hourlyRate.description%"
+        },
+        "projectTracker.billing.currency": {
+          "type": "string",
+          "default": "EUR",
+          "pattern": "^[A-Za-z]{3}$",
+          "description": "%configuration.billing.currency.description%"
+        },
+        "projectTracker.billing.timeBasis": {
+          "type": "string",
+          "enum": ["active", "tracked", "interaction"],
+          "enumDescriptions": [
+            "%configuration.billing.timeBasis.active%",
+            "%configuration.billing.timeBasis.tracked%",
+            "%configuration.billing.timeBasis.interaction%"
+          ],
+          "default": "active",
+          "description": "%configuration.billing.timeBasis.description%"
+        },
+        "projectTracker.billing.roundingMinutes": {
+          "type": "number",
+          "default": 1,
+          "minimum": 1,
+          "description": "%configuration.billing.roundingMinutes.description%"
+        },
+        "projectTracker.localAi.endpoint": {
+          "type": "string",
+          "default": "http://127.0.0.1:11434",
+          "scope": "machine",
+          "description": "%configuration.localAi.endpoint.description%"
+        },
+        "projectTracker.localAi.model": {
+          "type": "string",
+          "default": "",
+          "description": "%configuration.localAi.model.description%"
         }
       }
     }

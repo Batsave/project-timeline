@@ -9,6 +9,7 @@ import type { Config } from '../config.js';
 import type { Emitter } from '../emitter.js';
 import { relToWorkspace, currentWorkspaceRoot } from '../workspace.js';
 import { log } from '../store/store.js';
+import { isTimelineDataFile } from '../core/projectFiles.js';
 
 interface Pending {
   language: string;
@@ -30,10 +31,10 @@ export class EditorTracker {
   start(): void {
     this.disposables.push(
       vscode.workspace.onDidChangeTextDocument((e) => this.onChange(e)),
-      vscode.workspace.onDidRenameFiles((e) => this.onRename(e)),
+      vscode.workspace.onDidRenameFiles((e) => void this.onRename(e).catch((err) => log(`rename tracking failed: ${err}`))),
     );
 
-    this.flushTimer = setInterval(() => void this.flush(), this.cfg.fileEditFlushMs);
+    this.flushTimer = setInterval(() => void this.flush().catch((e) => log(`edit flush failed: ${e}`)), this.cfg.fileEditFlushMs);
 
     const root = currentWorkspaceRoot();
     if (root) {
@@ -41,9 +42,9 @@ export class EditorTracker {
         this.fsWatcher = vscode.workspace.createFileSystemWatcher(
           new vscode.RelativePattern(vscode.Uri.file(root), '**/*'),
         );
-        this.fsWatcher.onDidCreate((u) => void this.emitFs(u, 'create'));
-        this.fsWatcher.onDidDelete((u) => void this.emitFs(u, 'delete'));
-        this.fsWatcher.onDidChange((u) => void this.emitFs(u, 'change'));
+        this.fsWatcher.onDidCreate((u) => void this.emitFs(u, 'create').catch((e) => log(`file create tracking failed: ${e}`)));
+        this.fsWatcher.onDidDelete((u) => void this.emitFs(u, 'delete').catch((e) => log(`file delete tracking failed: ${e}`)));
+        this.fsWatcher.onDidChange((u) => void this.emitFs(u, 'change').catch((e) => log(`file change tracking failed: ${e}`)));
       } catch (e) {
         log(`fs watcher failed: ${e}`);
       }
@@ -55,6 +56,7 @@ export class EditorTracker {
       return;
     }
     const key = e.document.uri.fsPath;
+    if (isTimelineDataFile(key)) return;
     const cur = this.pending.get(key) ?? {
       language: e.document.languageId,
       linesAdded: 0,
@@ -79,12 +81,22 @@ export class EditorTracker {
       if (p.linesAdded === 0 && p.linesRemoved === 0) {
         continue;
       }
-      await this.emitter.emit('file_edit', {
-        file: relToWorkspace(fsPath),
-        language: p.language,
-        linesAdded: p.linesAdded,
-        linesRemoved: p.linesRemoved,
-      });
+      try {
+        await this.emitter.emit('file_edit', {
+          file: relToWorkspace(fsPath),
+          language: p.language,
+          linesAdded: p.linesAdded,
+          linesRemoved: p.linesRemoved,
+        });
+      } catch (e) {
+        const current = this.pending.get(fsPath);
+        this.pending.set(fsPath, {
+          language: p.language,
+          linesAdded: p.linesAdded + (current?.linesAdded ?? 0),
+          linesRemoved: p.linesRemoved + (current?.linesRemoved ?? 0),
+        });
+        log(`file edit tracking failed: ${e}`);
+      }
     }
   }
 
@@ -93,7 +105,7 @@ export class EditorTracker {
       return;
     }
     const rel = relToWorkspace(u.fsPath);
-    if (/(^|\/)(\.git|node_modules|dist|dist-test|\.next|build|coverage)(\/|$)/.test(rel)) {
+    if (/(^|\/)(\.git|\.project-timeline|node_modules|dist|dist-test|\.next|build|coverage)(\/|$)/.test(rel)) {
       return;
     }
     // 'change' est très bavard : on ne garde que create/delete pour le MVP,

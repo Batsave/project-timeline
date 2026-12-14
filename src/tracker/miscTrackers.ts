@@ -4,6 +4,10 @@
 import * as vscode from 'vscode';
 import type { Config } from '../config.js';
 import type { Emitter } from '../emitter.js';
+import { log } from '../store/store.js';
+import { currentWorkspaceRoot } from '../workspace.js';
+import { isCwdUnder } from '../core/slug.js';
+import { isTimelineDataFile } from '../core/projectFiles.js';
 
 export class TaskTracker {
   private starts = new Map<string, number>();
@@ -23,7 +27,7 @@ export class TaskTracker {
           name,
           ok: e.exitCode === 0,
           durationMs: startedAt ? Date.now() - startedAt : 0,
-        });
+        }).catch((e) => log(`task event failed: ${e}`));
       }),
     );
   }
@@ -48,7 +52,7 @@ export class DebugTracker {
         void this.emitter.emit('debug_session', {
           name: s.name,
           durationMs: startedAt ? Date.now() - startedAt : 0,
-        });
+        }).catch((e) => log(`debug event failed: ${e}`));
       }),
     );
   }
@@ -59,7 +63,7 @@ export class DebugTracker {
 
 export class DiagnosticsTracker {
   private timer?: NodeJS.Timeout;
-  private lastTotal = -1;
+  private lastKey = '';
   private d: vscode.Disposable[] = [];
 
   constructor(
@@ -80,7 +84,7 @@ export class DiagnosticsTracker {
     }
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      void this.snapshot();
+      void this.snapshot().catch((e) => log(`diagnostics snapshot failed: ${e}`));
     }, this.cfg.diagnosticsDebounceMs);
   }
 
@@ -89,7 +93,9 @@ export class DiagnosticsTracker {
     let warnings = 0;
     const byLanguage: Record<string, { errors: number; warnings: number }> = {};
 
+    const root = currentWorkspaceRoot();
     for (const [uri, diags] of vscode.languages.getDiagnostics()) {
+      if (!root || uri.scheme !== 'file' || !isCwdUnder(root, uri.fsPath) || isTimelineDataFile(uri.fsPath)) continue;
       const lang = uri.fsPath.split('.').pop()?.toLowerCase() ?? 'unknown';
       for (const dg of diags) {
         const bucket = (byLanguage[lang] ??= { errors: 0, warnings: 0 });
@@ -103,12 +109,12 @@ export class DiagnosticsTracker {
       }
     }
 
-    const total = errors + warnings;
-    if (total === this.lastTotal) {
+    const key = JSON.stringify({ errors, warnings, byLanguage });
+    if (key === this.lastKey) {
       return;
     }
-    this.lastTotal = total;
     await this.emitter.emit('diagnostics', { errors, warnings, byLanguage });
+    this.lastKey = key;
   }
 
   dispose(): void {

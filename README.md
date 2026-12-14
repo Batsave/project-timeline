@@ -8,6 +8,33 @@ test runs, tasks, debug sessions, commits (enriched), diagnostics.
 
 **No data ever leaves the machine.** No account, no backend, no telemetry.
 
+## Where data is saved
+
+By default, each workspace stores its own append-only event log in
+`<project>/.project-timeline/`. In a Git repository, the extension adds a rule to
+the repository's local `.git/info/exclude`, so frequent writes do not appear in
+Git status or get committed accidentally. This rule stays on this machine; it is
+not a change to the project's tracked `.gitignore`.
+
+`projectTracker.storageMode` offers three choices (reload the VS Code window after
+changing it):
+
+| Value | Behavior |
+|---|---|
+| `projectIgnored` (default) | Data in the project, locally ignored by Git |
+| `projectTracked` | Data in the project, visible to Git for manual staging and commits |
+| `global` | Legacy extension-wide storage outside the project |
+
+The extension never creates a Git commit. Choosing `projectTracked` makes the raw
+JSONL available to Git; it can contain file paths, commit authors/messages and AI
+usage data. When switching from the old global storage to a project mode, the
+extension copies events for that project's folder name and keeps the original as
+a backup. Legacy events did not record the full workspace path, so projects with
+the same folder name cannot be distinguished during import. Each time the project
+opens, newly added legacy events are merged without replacing local events; an
+unchanged source is skipped quickly. Imported older agent data is migrated before
+the dashboard opens.
+
 ## First time opening a project — history reconstruction
 
 If the project has no measured data yet, the extension **reconstructs** a history on
@@ -16,7 +43,7 @@ first startup:
 - **agents**: reads **all** past Claude Code / Codex CLI sessions → turns,
   tokens, estimated cost, per-model breakdown. `eventId`s are deterministic, so when
   live tracking resumes there is **no double counting**.
-- **git**: full `git log` (via the `vscode.git` API) → enriched commits.
+- **git**: up to 5,000 recent commits (via the `vscode.git` API) → enriched commits.
 - **work time**: **estimated** per day from the spread of signals (commits + agent
   turns) + a 45-minute margin, capped at 12h/day. These sessions are **flagged `estimated`**
   and the dashboard shows the percentage of reconstructed time — never confused
@@ -30,10 +57,40 @@ What is not reconstructed: fine-grained editing, diagnostics, tasks/debug, focus
 - **Working hours**: day-of-week × hour heatmap (local time).
 - **Time per day** (interaction / agent-only / idle) and **tokens per day** (Claude / Codex),
   30 days.
-- **Project composition**: proportional bar of languages worked on (lines).
+- **Project composition**: proportional bar of languages worked on (lines from up to 2,000 Git commits).
 - **AI agents**: per agent → sessions, turns, cache hit ratio, cost, **per-model
   breakdown** (turns, in/out/cache, cost).
 - **Most-worked files** over 7 days.
+
+---
+
+## Bill by feature
+
+`Project Timeline: Bill by Feature` (also a button in the dashboard) turns tracked time
+into an itemized statement: pick a period, pick how to group the work, uncheck what you
+do not want to bill. You get an editable Markdown document and an optional CSV.
+
+- **Local AI (Ollama)**: the model reads the start of the README, commit messages, your
+  requests to Claude Code / Codex CLI and the paths of the files touched. It names the
+  features and sorts blocks of work (about 15 minutes or more) into them.
+- **By commits, without AI**: uses the scope of each commit (`feat(auth): …`), or its subject.
+
+**The AI never produces a duration.** Time comes only from tracked sessions; overlapping
+sessions are counted once. What cannot be attributed is listed separately and unchecked
+by default. The grouping can be wrong: review it before billing. The statement is not a
+legal invoice (no number, no tax).
+
+| Setting (`projectTracker.…`) | Effect |
+|---|---|
+| `billing.hourlyRate`, `billing.currency` | Amounts; a rate of 0 shows time only |
+| `billing.timeBasis` | `active` (default: you or an agent), `tracked` (idle included), `interaction` (you only) |
+| `billing.roundingMinutes` | Rounds each feature to the nearest N minutes |
+| `localAi.model` | Ollama model; empty = ask each time |
+| `localAi.endpoint` | Local Ollama address |
+
+Choose a model that fits in free GPU memory: otherwise an analysis can take several
+minutes per step. Claude Code deletes its transcripts after about 30 days, so bill
+regularly to keep your requests as context.
 
 ---
 
@@ -81,17 +138,20 @@ window is in the background → the session closes after the tolerance window.
 - **Project Timeline runs no commands and spawns no processes.** Commits
   go through the built-in Git extension's API (`vscode.git`) — it, not us,
   invokes `git`: seeing `git.exe` child processes of VS Code is normal.
-- Writes **only** to the extension's storage folder
-  (`context.globalStorageUri`): `events.jsonl`, `heartbeat.json`, `offsets.json`,
-  `git-cursor.json`. Nothing in `.git`, `~/.claude`, `~/.codex`, or the tracked repo.
-- No network requests. Dashboard charts drawn as inline SVG, strict CSP.
+- Writes to the selected storage folder: project `.project-timeline/` by default,
+  or `context.globalStorageUri` in legacy mode. In `projectIgnored` mode it also
+  updates the local `.git/info/exclude`. It only reads `~/.claude` and `~/.codex`.
+- No network requests, except to Ollama **on this machine** when you run `Bill by Feature`.
+  Non-loopback addresses are refused and Ollama cloud models are not offered.
+- Dashboard charts drawn as inline SVG, strict CSP.
 
 ---
 
 ## Data model
 
-One JSONL line per event, **append-only**, never modified. All metrics
-are recomputed by aggregation. Each event carries an `eventId`:
+One JSONL line per event, **append-only during normal tracking**. A versioned
+data migration can atomically rewrite the log. All metrics are recomputed by
+aggregation. Each event carries an `eventId`:
 
 - **deterministic** for anything re-read from a persistent source
   (`<agent>:<uuid>:<byteOffset>`, `commit:<hash>`) → a re-parse after a crash **doesn't
@@ -123,8 +183,9 @@ Formula: `in·p_in + out·p_out + cacheCreate·p_in·1.25 + cacheRead·p_in·0.1
 | `Project Timeline: Open dashboard` | Webview: summary, time/day, tokens/day, heatmap, top files, agents |
 | `Project Timeline: Show summary (Markdown)` | Markdown report in a tab |
 | `Project Timeline: Export as JSON` / `as CSV` | Export aggregates |
-| `Project Timeline: Open data folder` | Reveals `globalStorageUri` |
+| `Project Timeline: Open data folder` | Reveals the active project or global data folder |
 | `Project Timeline: Recompute rollups` | Refreshes the dashboard |
+| `Project Timeline: Bill by Feature` | Itemized time and amounts per feature (Markdown, CSV) |
 
 ## Development
 
@@ -171,6 +232,25 @@ exécutions de tests, tasks, sessions de debug, commits (enrichis), diagnostics.
 
 **Aucune donnée ne quitte la machine.** Pas de compte, pas de backend, pas de télémétrie.
 
+## Où sont enregistrées les données
+
+Par défaut, chaque projet conserve son journal dans `<projet>/.project-timeline/`.
+Dans un dépôt Git, l'extension ajoute une règle à `.git/info/exclude` : les écritures
+fréquentes restent locales et n'apparaissent pas dans les commits. Le fichier
+`.gitignore` versionné du projet n'est pas modifié.
+
+Le réglage `projectTracker.storageMode` propose `projectIgnored` (défaut),
+`projectTracked` (fichiers visibles par Git, à ajouter et commiter manuellement) et
+`global` (ancien stockage de l'extension). Recharge la fenêtre après un changement.
+Le mode versionné peut publier des chemins, auteurs/messages de commits et données
+d'usage des agents. Lors du premier passage au stockage par projet, les événements
+de l'ancien dossier global sont copiés ; les originaux sont conservés. Les anciens
+événements ne contiennent que le nom du dossier : deux projets homonymes ne sont
+pas distinguables pendant cet import. À chaque ouverture, les nouveaux événements
+de l'ancien dossier sont ajoutés sans remplacer les événements locaux ; une source
+inchangée est ignorée rapidement. Les anciens calculs d'agents importés sont
+actualisés avant l'ouverture du tableau de bord.
+
 ## Première ouverture d'un projet — reconstruction de l'historique
 
 Si le projet n'a encore aucune donnée mesurée, l'extension **reconstruit** un historique au
@@ -179,7 +259,7 @@ premier démarrage :
 - **agents** : lecture de **toutes** les sessions Claude Code / Codex CLI passées → tours,
   tokens, coût estimé, ventilation par modèle. Les `eventId` sont déterministes, donc quand
   le suivi live reprend il n'y a **aucun double comptage**.
-- **git** : `git log` complet (via l'API `vscode.git`) → commits enrichis.
+- **git** : jusqu'à 5 000 commits récents (via l'API `vscode.git`) → commits enrichis.
 - **temps de travail** : **estimé** par jour depuis l'amplitude des signaux (commits + tours
   d'agent) + 45 min de marge, borné à 12 h/jour. Ces sessions sont **marquées `estimated`**
   et le tableau de bord affiche le pourcentage de temps reconstruit — jamais confondu avec
@@ -193,10 +273,41 @@ Ce qui n'est pas reconstruit : édition fine, diagnostics, tasks/debug, focus.
 - **Plages horaires de travail** : heatmap jour-de-semaine × heure (en heure locale).
 - **Temps par jour** (interaction / agent seul / idle) et **tokens par jour** (Claude / Codex),
   30 jours.
-- **Composition du projet** : barre proportionnelle des langages travaillés (lignes).
+- **Composition du projet** : barre proportionnelle des langages travaillés (lignes de 2 000 commits Git au maximum).
 - **Agents IA** : par agent → sessions, tours, cache hit ratio, coût, **ventilation par
   modèle** (tours, in/out/cache, coût).
 - **Fichiers les plus travaillés** sur 7 jours.
+
+---
+
+## Facturer par fonctionnalité
+
+`Project Timeline: Facturer par fonctionnalité` (aussi un bouton du tableau de bord)
+transforme le temps suivi en relevé détaillé : choisis une période, la façon de regrouper
+le travail, puis décoche ce que tu ne factures pas. Tu obtiens un document Markdown
+modifiable et un CSV en option.
+
+- **IA locale (Ollama)** : le modèle lit le début du README, les messages de commit, tes
+  demandes à Claude Code / Codex CLI et les chemins des fichiers touchés. Il nomme les
+  fonctionnalités et y range des blocs de travail (environ 15 minutes ou plus).
+- **Par commits, sans IA** : utilise le scope de chaque commit (`feat(auth): …`), sinon son sujet.
+
+**L'IA ne produit jamais de durée.** Le temps vient uniquement des sessions suivies ; des
+sessions qui se chevauchent ne comptent qu'une fois. Ce qui ne peut pas être attribué est
+listé à part et décoché par défaut. Le regroupement peut être faux : relis-le avant de
+facturer. Le relevé n'est pas une facture légale (ni numéro, ni TVA).
+
+| Réglage (`projectTracker.…`) | Effet |
+|---|---|
+| `billing.hourlyRate`, `billing.currency` | Montants ; un taux de 0 affiche le temps seul |
+| `billing.timeBasis` | `active` (défaut : toi ou un agent), `tracked` (inactivité comprise), `interaction` (toi seul) |
+| `billing.roundingMinutes` | Arrondit chaque fonctionnalité aux N minutes les plus proches |
+| `localAi.model` | Modèle Ollama ; vide = demander à chaque fois |
+| `localAi.endpoint` | Adresse locale d'Ollama |
+
+Choisis un modèle qui tient dans la mémoire graphique libre : sinon, chaque étape peut
+prendre plusieurs minutes. Claude Code supprime ses transcripts après environ 30 jours :
+facture régulièrement pour garder tes demandes comme contexte.
 
 ---
 
@@ -244,17 +355,21 @@ fenêtre en arrière-plan → clôture au bout de la fenêtre de tolérance.
 - **Project Timeline n'exécute aucune commande et ne lance aucun processus.** Les commits
   passent par l'API de l'extension Git intégrée (`vscode.git`) — c'est elle, pas nous,
   qui invoque `git` : voir des `git.exe` enfants de VS Code est normal.
-- Écriture **uniquement** dans le dossier de stockage de l'extension
-  (`context.globalStorageUri`) : `events.jsonl`, `heartbeat.json`, `offsets.json`,
-  `git-cursor.json`. Rien dans `.git`, `~/.claude`, `~/.codex`, ni le repo suivi.
-- Aucune requête réseau. Graphiques du tableau de bord dessinés en SVG inline, CSP stricte.
+- Écriture dans `<projet>/.project-timeline/` par défaut, ou dans
+  `context.globalStorageUri` en mode global. Le mode Git ignoré met aussi à jour
+  `.git/info/exclude`. Les dossiers `~/.claude` et `~/.codex` sont lus seulement.
+- Aucune requête réseau, sauf vers Ollama **sur cette machine** quand tu lances
+  `Facturer par fonctionnalité`. Les adresses hors de la machine sont refusées et les
+  modèles cloud d'Ollama ne sont pas proposés.
+- Graphiques du tableau de bord dessinés en SVG inline, CSP stricte.
 
 ---
 
 ## Modèle de données
 
-Une ligne JSONL par événement, **append-only**, jamais modifiée. Tous les indicateurs
-sont recalculés par agrégation. Chaque événement porte un `eventId` :
+Une ligne JSONL par événement, **ajoutée sans réécriture en suivi normal**. Une
+migration de données versionnée peut remplacer le journal de façon atomique.
+Tous les indicateurs sont recalculés par agrégation. Chaque événement porte un `eventId` :
 
 - **déterministe** pour ce qui est relu d'une source persistante
   (`<agent>:<uuid>:<byteOffset>`, `commit:<hash>`) → un re-parse après crash **ne
@@ -286,8 +401,9 @@ Formule : `in·p_in + out·p_out + cacheCreate·p_in·1.25 + cacheRead·p_in·0.
 | `Project Timeline: Ouvrir le tableau de bord` | Webview : résumé, temps/jour, tokens/jour, heatmap, top fichiers, agents |
 | `Project Timeline: Afficher le résumé (Markdown)` | Rapport Markdown dans un onglet |
 | `Project Timeline: Exporter en JSON` / `en CSV` | Export des agrégats |
-| `Project Timeline: Ouvrir le dossier de données` | Révèle `globalStorageUri` |
+| `Project Timeline: Ouvrir le dossier de données` | Révèle le dossier de données actif |
 | `Project Timeline: Recalculer les agrégats` | Rafraîchit le tableau de bord |
+| `Project Timeline: Facturer par fonctionnalité` | Temps et montants détaillés par fonctionnalité (Markdown, CSV) |
 
 ## Développement
 

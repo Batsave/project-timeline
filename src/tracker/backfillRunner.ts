@@ -12,6 +12,8 @@
 import * as vscode from 'vscode';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
+import { bestRepositoryForRoot } from '../core/slug.js';
+import { isTimelineDataFile } from '../core/projectFiles.js';
 import type { Config } from '../config.js';
 import type { Store } from '../store/store.js';
 import { log } from '../store/store.js';
@@ -182,9 +184,7 @@ export class BackfillRunner {
     if (!ext) return [];
     try {
       const api = (ext.isActive ? ext.exports : await ext.activate()).getAPI(1);
-      const repo = api.repositories.find(
-        (r: any) => isCwdUnder(this.workspaceRoot, r.rootUri.fsPath) || isCwdUnder(r.rootUri.fsPath, this.workspaceRoot),
-      );
+      const repo = bestRepositoryForRoot<any>(api.repositories, this.workspaceRoot);
       if (!repo) return [];
       const branch: string = repo.state.HEAD?.name ?? '';
       const commits: any[] = await repo.log({ maxEntries: 5000 });
@@ -197,8 +197,10 @@ export class BackfillRunner {
           const parent = c.parents?.[0];
           if (parent) {
             const changes: any[] = await repo.diffBetweenWithStats(parent, c.hash);
-            filesChanged = changes.length;
             for (const ch of changes) {
+              const filePath = ch?.uri?.fsPath ?? ch?.uri?.path ?? ch?.path ?? '';
+              if (isTimelineDataFile(String(filePath))) continue;
+              filesChanged++;
               insertions += ch.insertions ?? 0;
               deletions += ch.deletions ?? 0;
             }

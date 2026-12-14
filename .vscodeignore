@@ -9,3 +9,5 @@ tsconfig*.json
 **/*.ts
 **/*.map
 .gitignore
+.project-timeline/**
+debug.log

@@ -1,8 +1,10 @@
 import * as vscode from 'vscode';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { readConfig } from './config.js';
 import { currentWorkspaceRoot } from './workspace.js';
 import { Store, setLogChannel, log } from './store/store.js';
+import { configureProjectGitIgnore, PROJECT_DATA_DIR } from './store/projectStorage.js';
 import { Emitter } from './emitter.js';
 import { computeRollup } from './core/rollup.js';
 import { currentProjectName } from './workspace.js';
@@ -20,6 +22,8 @@ import {
 } from './tracker/miscTrackers.js';
 import { StatusBar } from './ui/statusbar.js';
 import { Panel } from './ui/panel.js';
+import type { AgentDirs } from './tracker/promptReader.js';
+import { billByFeature } from './billing.js';
 import { rollupToMarkdown, rollupToCsv } from './ui/report.js';
 
 interface Runtime {
@@ -41,10 +45,35 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
   }
 
   const cfg = readConfig();
-  const store = new Store(ctx);
-  await store.init();
-  const emitter = new Emitter(store);
   const project = currentProjectName();
+  let store: Store;
+  let projectStorageReady = false;
+  if (cfg.storageMode === 'global') {
+    store = new Store(ctx);
+    await store.init();
+  } else {
+    try {
+      await configureProjectGitIgnore(root, cfg.storageMode);
+      store = new Store(ctx, path.join(root, PROJECT_DATA_DIR));
+      await store.init();
+      projectStorageReady = true;
+    } catch (e) {
+      log(`project storage unavailable, falling back to global storage: ${e}`);
+      vscode.window.showWarningMessage(vscode.l10n.t('Project Timeline: project storage unavailable; using the existing global data folder. See Output for details.'));
+      store = new Store(ctx);
+      await store.init();
+    }
+  }
+  if (projectStorageReady) {
+    try {
+      const imported = await store.importLegacyProject(new Store(ctx), project);
+      if (imported) log(`imported ${imported} missing events from legacy global storage; original retained`);
+    } catch (e) {
+      log(`legacy project import failed; local tracking continues: ${e}`);
+      vscode.window.showWarningMessage(vscode.l10n.t('Project Timeline: old data could not be imported. Project tracking continues; see Output for details.'));
+    }
+  }
+  const emitter = new Emitter(store);
 
   // Changement de version : corrige l'historique agents déjà stocké (avant tout tracker).
   try {
@@ -71,7 +100,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
   const activity = new ActivityTrackerVS(cfg, emitter, store);
   const agents = new AgentsTracker(ctx, cfg, emitter, store, root);
   const editor = new EditorTracker(cfg, emitter);
-  const git = new GitTracker(emitter, store);
+  const git = new GitTracker(emitter, store, store.dataFolder === ctx.globalStorageUri.fsPath ? 'global' : cfg.storageMode);
   const tests = new TestsTracker(emitter);
   const tasks = new TaskTracker(emitter);
   const debug = new DebugTracker(emitter);
@@ -93,14 +122,14 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
 
   runtimes = [activity, agents, editor, git, tests, tasks, debug, diagnostics, statusBar, panel];
 
-  registerCommands(ctx, { store, panel });
+  registerCommands(ctx, { store, panel, agentDirs: cfg });
 
   log(`Project Timeline actif — projet "${currentProjectName()}", données dans ${store.dataFolder}`);
 }
 
 function registerCommands(
   ctx: vscode.ExtensionContext,
-  deps: { store: Store; panel: Panel } | null,
+  deps: { store: Store; panel: Panel; agentDirs: AgentDirs } | null,
 ): void {
   const cmd = (id: string, fn: () => unknown) =>
     ctx.subscriptions.push(vscode.commands.registerCommand(id, fn));
@@ -137,7 +166,13 @@ function registerCommands(
   cmd('projectTracker.recomputeRollups', async () => {
     if (!deps) return warnNoWorkspace();
     await deps.panel.show();
+    await deps.panel.refresh();
     vscode.window.showInformationMessage(vscode.l10n.t('Project Timeline: rollups recomputed.'));
+  });
+
+  cmd('projectTracker.billByFeature', async () => {
+    if (!deps) return warnNoWorkspace();
+    await billByFeature(ctx, deps.store, deps.agentDirs, saveTo);
   });
 }
 

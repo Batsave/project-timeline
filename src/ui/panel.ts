@@ -4,7 +4,7 @@
  * Le webview ne fait que RECEVOIR un JSON de rollup ; il n'écrit rien.
  */
 import * as vscode from 'vscode';
-import type { Store } from '../store/store.js';
+import { log, type Store } from '../store/store.js';
 import { computeRollup, type Rollup } from '../core/rollup.js';
 import {
   dailyCells,
@@ -17,13 +17,28 @@ import {
   type YearMonth,
 } from '../core/calendar.js';
 import { currentProjectName, currentWorkspaceRoot } from '../workspace.js';
-import { computeGitHistoryStats, languageFromPath, type GitHistoryStats } from '../core/gitStats.js';
+import { isCwdUnder } from '../core/slug.js';
+import { cachedGitHistoryStats, languageFromPath, type GitHistoryStats } from '../core/gitStats.js';
 import { fmtDur, fmtK } from './report.js';
 
 export class Panel {
   private panel?: vscode.WebviewPanel;
   private selectedMonth: YearMonth | undefined;
   private gitHistory: GitHistoryStats | null | undefined;
+  private gitHistoryTask?: Promise<void>;
+  private gitRequestVersion = 0;
+  private updateVersion = 0;
+  private aggregates?: {
+    events: Awaited<ReturnType<Store['readAllEvents']>>;
+    project: string;
+    day: string;
+    calculatedAt: number;
+    rollups: Record<string, Rollup>;
+    cells: Map<string, DayCell>;
+    months: YearMonth[];
+    schedule: ReturnType<typeof buildScheduleHeatmap>;
+    series30: SeriesPoint[];
+  };
 
   constructor(
     private ctx: vscode.ExtensionContext,
@@ -42,9 +57,14 @@ export class Panel {
       vscode.ViewColumn.Active,
       { enableScripts: true, retainContextWhenHidden: true },
     );
-    this.panel.onDidDispose(() => (this.panel = undefined), null, this.ctx.subscriptions);
+    this.panel.onDidDispose(() => {
+      this.panel = undefined;
+      this.updateVersion++;
+    }, null, this.ctx.subscriptions);
     this.panel.webview.onDidReceiveMessage((msg) => {
-      if (msg?.type === 'refresh') void this.update();
+      if (msg?.type === 'refresh') void this.refresh();
+      if (msg?.type === 'openDataFolder') void vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(this.store.dataFolder));
+      if (msg?.type === 'billByFeature') void vscode.commands.executeCommand('projectTracker.billByFeature');
       if (msg?.type === 'setMonth') {
         this.selectedMonth = { year: msg.year, month: msg.month };
         void this.update();
@@ -59,18 +79,34 @@ export class Panel {
 
   private async update(): Promise<void> {
     if (!this.panel) return;
-    const events = await this.store.readAllEvents();
+    const version = ++this.updateVersion;
+    let events: Awaited<ReturnType<Store['readAllEvents']>>;
+    try {
+      events = await this.store.readAllEvents();
+    } catch (e) {
+      if (this.panel && version === this.updateVersion) this.panel.webview.html = renderFailure(String(e));
+      return;
+    }
+    if (!this.panel || version !== this.updateVersion) return;
     const project = currentProjectName();
     const now = Date.now();
-
-    const rollups: Record<string, Rollup> = {
-      day: computeRollup(events, project, 'day', now),
-      week: computeRollup(events, project, 'week', now),
-      month: computeRollup(events, project, 'month', now),
-      all: computeRollup(events, project, 'all', now),
-    };
-    const cells = dailyCells(events, project);
-    const months = availableMonths(cells, now);
+    const day = new Date(now).toDateString();
+    if (!this.aggregates || this.aggregates.events !== events || this.aggregates.project !== project || this.aggregates.day !== day || now - this.aggregates.calculatedAt > 60_000) {
+      const rollups: Record<string, Rollup> = {
+        day: computeRollup(events, project, 'day', now),
+        week: computeRollup(events, project, 'week', now),
+        month: computeRollup(events, project, 'month', now),
+        all: computeRollup(events, project, 'all', now),
+      };
+      const cells = dailyCells(events, project);
+      this.aggregates = {
+        events, project, day, calculatedAt: now, rollups, cells,
+        months: availableMonths(cells, now),
+        schedule: buildScheduleHeatmap(events, project),
+        series30: dailySeriesNonLinear(cells, now, 30),
+      };
+    }
+    const { rollups, cells, months, schedule, series30 } = this.aggregates;
     const hasSelected =
       this.selectedMonth != null &&
       months.some((m) => m.year === this.selectedMonth!.year && m.month === this.selectedMonth!.month);
@@ -79,18 +115,28 @@ export class Panel {
     }
     const selectedMonth = this.selectedMonth!;
     const grid = buildCalendarGridForMonth(cells, selectedMonth.year, selectedMonth.month);
-    const schedule = buildScheduleHeatmap(events, project);
-    const series30 = dailySeriesNonLinear(cells, now, 30);
 
     // stats git rétroactives (composition langage + fichiers), calculées une
     // fois puis mises en cache pour la session du panel (coûteux : un diff/commit).
     // écran de chargement affiché seulement pour ce premier calcul, pas sur les
     // refresh suivants où le cache est déjà chaud.
     if (this.gitHistory === undefined) {
-      this.panel.webview.html = renderLoading();
-      const root = currentWorkspaceRoot();
-      this.gitHistory = root ? await computeGitHistoryStats(root) : null;
-      if (!this.panel) return;
+      // The git scan runs after the first paint. The initial view uses live edit data.
+      if (!this.gitHistoryTask) {
+        const root = currentWorkspaceRoot();
+        const gitVersion = ++this.gitRequestVersion;
+        this.gitHistoryTask = (async () => {
+          const stats = root ? await cachedGitHistoryStats(this.store, root) : null;
+          if (gitVersion !== this.gitRequestVersion) return;
+          this.gitHistory = stats;
+          if (this.panel) await this.update();
+        })().catch((e) => {
+          log(`Git dashboard update failed: ${e}`);
+          this.gitHistory = null;
+        }).finally(() => {
+          if (gitVersion === this.gitRequestVersion) this.gitHistoryTask = undefined;
+        });
+      }
     }
 
     this.panel.webview.html = render(
@@ -101,12 +147,24 @@ export class Panel {
       selectedMonth,
       schedule,
       series30,
-      this.gitHistory,
+      this.gitHistory ?? null,
+      this.gitHistory === undefined,
+      currentWorkspaceRoot() && isCwdUnder(currentWorkspaceRoot()!, this.store.dataFolder)
+        ? vscode.l10n.t('Data in project')
+        : vscode.l10n.t('Global data folder'),
     );
   }
 
   dispose(): void {
     this.panel?.dispose();
+  }
+
+  refresh(): Promise<void> {
+    if (!this.gitHistoryTask) {
+      this.gitRequestVersion++;
+      this.gitHistory = undefined;
+    }
+    return this.update();
   }
 }
 
@@ -164,6 +222,19 @@ function renderLoading(): string {
 </html>`;
 }
 
+function renderFailure(detail: string): string {
+  const nonce = String(Math.random()).slice(2) + String(Date.now());
+  return `<!DOCTYPE html><html lang="${vscode.env.language.startsWith('fr') ? 'fr' : 'en'}"><head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';" />
+<style>body{font-family:var(--vscode-font-family);background:var(--vscode-editor-background);color:var(--vscode-foreground);padding:32px;max-width:640px;margin:auto}h1{font-size:20px}p,code{color:var(--vscode-descriptionForeground)}code{display:block;overflow-wrap:anywhere;margin:16px 0}button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:0;border-radius:6px;padding:8px 14px;cursor:pointer}</style>
+</head><body><h1>${escapeHtml(vscode.l10n.t('Unable to load project data'))}</h1>
+<p>${escapeHtml(vscode.l10n.t('The dashboard could not read its data. Check the Project Timeline output and retry.'))}</p>
+<code>${escapeHtml(detail)}</code><button id="retry">${escapeHtml(vscode.l10n.t('Retry'))}</button>
+<script nonce="${nonce}">document.getElementById('retry').addEventListener('click',()=>acquireVsCodeApi().postMessage({type:'refresh'}));</script>
+</body></html>`;
+}
+
 function render(
   project: string,
   rollups: Record<string, Rollup>,
@@ -173,6 +244,8 @@ function render(
   schedule: ReturnType<typeof buildScheduleHeatmap>,
   series30: SeriesPoint[],
   gitHistory: GitHistoryStats | null,
+  gitLoading: boolean,
+  storageLabel: string,
 ): string {
   const nonce = String(Math.random()).slice(2) + String(Date.now());
   // style-src reste sur 'unsafe-inline' SEUL (pas de nonce à côté) : un navigateur
@@ -227,11 +300,11 @@ function render(
         language: languageFromPath(f.file),
       }));
   const topFilesSourceLabel = gitHistory?.topFiles.length
-    ? vscode.l10n.t('Most worked-on files · full git history')
+    ? vscode.l10n.t('Most worked-on files · {0} Git commits scanned', gitHistory.commitsScanned)
     : vscode.l10n.t('Most worked-on files · 7 d');
   const topFilesLangBar = renderTopFilesLangBar(topFiles);
   const langSourceLabel = gitHistory?.byLanguage.length
-    ? vscode.l10n.t('Project composition · languages worked on (full git history)')
+    ? vscode.l10n.t('Project composition · {0} Git commits scanned', gitHistory.commitsScanned)
     : vscode.l10n.t('Project composition · languages worked on');
   const htmlLang = vscode.env.language.startsWith('fr') ? 'fr' : 'en';
 
@@ -247,13 +320,14 @@ function render(
     --fg: var(--vscode-foreground);
     --muted: color-mix(in srgb, var(--fg) 55%, transparent);
     --border: var(--vscode-panel-border, color-mix(in srgb, var(--fg) 15%, transparent));
-    --card: color-mix(in srgb, var(--fg) 4%, var(--bg));
+    --card: color-mix(in srgb, var(--fg) 3%, var(--bg));
     --accent: var(--vscode-textLink-foreground, #4e94ff);
+    --accent-soft: color-mix(in srgb, var(--accent) 12%, var(--bg));
     --int: #6aa9ff;   /* interaction / claude */
     --agent: #f4a259; /* agent seul */
     --idle: color-mix(in srgb, var(--fg) 20%, transparent);
     --codex: #57c785;
-    --radius: 12px;
+    --radius: 14px;
   }
   * { box-sizing: border-box; }
   * {
@@ -286,18 +360,38 @@ function render(
   }
   body {
     font-family: var(--vscode-font-family);
-    margin: 0; padding: 24px 28px 48px;
+    margin: 0; padding: 28px clamp(16px, 3vw, 48px) 72px;
     color: var(--fg); background: var(--bg);
     font-size: 13px; line-height: 1.5;
+    max-width: 1540px;
+    margin-inline: auto;
   }
-  header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
-  h1 { font-size: 20px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
+  .hero {
+    position: relative; overflow: hidden;
+    padding: clamp(20px, 3vw, 32px);
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+    border-radius: 20px;
+    background: radial-gradient(circle at 90% 0%, color-mix(in srgb, var(--accent) 17%, transparent), transparent 35%), var(--card);
+  }
+  .eyebrow { color: var(--accent); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .14em; }
+  .hero-line { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-top: 12px; }
+  .hero-copy { min-width: 0; }
+  h1 { font-size: clamp(24px, 3vw, 36px); font-weight: 700; margin: 0; letter-spacing: -0.035em; overflow-wrap: anywhere; }
+  .hero-sub { color: var(--muted); margin: 7px 0 0; font-size: 13px; max-width: 54ch; }
+  .hero-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .state-pill { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--muted); font-size: 11px; }
+  .state-pill::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--codex); }
+  .state-pill.loading::before { background: var(--agent); }
+  .hero .btn { padding: 7px 12px; border-radius: 9px; }
+  .quick-nav { display: flex; gap: 5px; overflow-x: auto; margin: 18px 0 4px; padding-bottom: 4px; }
+  .quick-nav a { white-space: nowrap; padding: 7px 11px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 12px; font-weight: 600; }
+  .quick-nav a:hover, .quick-nav a:focus-visible { background: var(--accent-soft); color: var(--fg); outline-color: var(--accent); }
   .project-tag {
     font-size: 12px; padding: 2px 10px; border-radius: 999px;
     background: color-mix(in srgb, var(--accent) 16%, transparent);
     color: var(--accent); font-weight: 600;
   }
-  .disclaimer { color: var(--muted); font-size: 11.5px; margin: 6px 0 22px; max-width: 720px; }
+  .disclaimer { color: var(--muted); font-size: 11.5px; margin: 10px 0 22px; max-width: 100ch; }
   .disclaimer b { color: color-mix(in srgb, var(--fg) 80%, transparent); font-weight: 600; }
 
   .btn {
@@ -314,19 +408,21 @@ function render(
   .year-controls { display: flex; align-items: center; gap: 8px; }
   .year-label { font-size: 13px; font-weight: 650; min-width: 9em; text-align: center; }
 
-  section { margin-top: 30px; }
+  section { margin-top: 34px; scroll-margin-top: 24px; }
   section > h2 {
-    font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em;
-    color: var(--muted); font-weight: 650; margin: 0 0 12px;
+    font-size: 15px; letter-spacing: -0.01em;
+    color: var(--fg); font-weight: 650; margin: 0 0 12px;
   }
+  .section-note { color: var(--muted); font-size: 11.5px; margin: -7px 0 12px; }
 
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
   .kpi {
     background: var(--card); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 14px 16px;
+    border-radius: var(--radius); padding: 17px 18px; min-height: 102px;
   }
+  .kpi:first-child { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
   .kpi .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
-  .kpi .value { font-size: 22px; font-weight: 650; margin-top: 4px; letter-spacing: -0.02em; }
+  .kpi .value { font-size: 25px; font-weight: 700; margin-top: 5px; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; }
   .kpi .delta { font-size: 11px; color: var(--muted); margin-top: 2px; }
   .badge-est {
     display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 999px;
@@ -336,8 +432,17 @@ function render(
 
   .panel {
     background: var(--card); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 18px;
+    border-radius: var(--radius); padding: 20px;
     min-width: 0;
+  }
+  .panel h2 { font-size: 14px; letter-spacing: -.01em; }
+  @media (max-width: 650px) {
+    .hero-line { flex-direction: column; }
+    .hero-actions { width: 100%; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi { padding: 13px; min-height: 90px; }
+    .kpi .value { font-size: 21px; }
+    .panel { padding: 14px; }
   }
   .panel + .panel { margin-top: 14px; }
   .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: stretch; }
@@ -457,23 +562,42 @@ function render(
 </style>
 </head>
 <body>
-  <header>
-    <h1>Project Timeline</h1>
-    <span class="project-tag">${escapeHtml(project)}</span>
-    <button class="btn" id="refresh">${vscode.l10n.t('Refresh')}</button>
+  <header class="hero">
+    <div class="eyebrow">Project Timeline / ${escapeHtml(vscode.l10n.t('Local project dashboard'))}</div>
+    <div class="hero-line">
+      <div class="hero-copy">
+        <h1>${escapeHtml(project)}</h1>
+        <p class="hero-sub">${escapeHtml(vscode.l10n.t('Time, activity and project signals in one place.'))}</p>
+      </div>
+      <div class="hero-actions">
+        <span class="state-pill" role="status">${escapeHtml(storageLabel)}</span>
+        <span class="state-pill${gitLoading ? ' loading' : ''}" role="status">${escapeHtml(gitLoading ? vscode.l10n.t('Loading Git details') : vscode.l10n.t('Data ready'))}</span>
+        <button class="btn" id="billByFeature" type="button">${escapeHtml(vscode.l10n.t('Bill by feature'))}</button>
+        <button class="btn" id="refresh" type="button">${escapeHtml(vscode.l10n.t('Refresh'))}</button>
+        <button class="btn" id="openDataFolder" type="button">${escapeHtml(vscode.l10n.t('Open data folder'))}</button>
+      </div>
+    </div>
   </header>
+  <nav class="quick-nav" aria-label="${escapeHtml(vscode.l10n.t('Dashboard sections'))}">
+    <a href="#overview">${escapeHtml(vscode.l10n.t('Overview'))}</a>
+    <a href="#activity">${escapeHtml(vscode.l10n.t('Activity'))}</a>
+    <a href="#trends">${escapeHtml(vscode.l10n.t('Trends'))}</a>
+    <a href="#project-details">${escapeHtml(vscode.l10n.t('Project details'))}</a>
+    <a href="#agents">${escapeHtml(vscode.l10n.t('AI agents'))}</a>
+  </nav>
   <p class="disclaimer">
     ${vscode.l10n.t('Time dimensions {0} (duration ≠ sum). Costs = {1} (see pricing version). Test counting = {2}.', htmlB(vscode.l10n.t('overlap')), htmlB(vscode.l10n.t('estimate')), htmlB(vscode.l10n.t('experimental')))}
     ${est > 0 ? vscode.l10n.t('{0} of the displayed time comes from {1} (estimated, not measured).', htmlB(estPct + '%'), htmlB(vscode.l10n.t('reconstructed history'))) : ''}
     ${vscode.l10n.t('No data leaves the machine.')}
   </p>
 
-  <section>
+  <section id="overview">
     <h2>${vscode.l10n.t('Overview')}</h2>
+    <p class="section-note">${escapeHtml(vscode.l10n.t('Measured activity and reconstructed estimates are shown together, with estimates identified below.'))}</p>
     <div class="kpis">${kpis}</div>
   </section>
 
-  <section>
+  <section id="activity">
     <div class="year-nav">
       <h2 style="margin:0">${vscode.l10n.t('Daily activity')}</h2>
       <div class="year-controls">
@@ -490,7 +614,7 @@ function render(
     <div class="panel scroll auto-scroll-end">${scheduleSvg}</div>
   </section>
 
-  <section>
+  <section id="trends">
     <div class="grid-2">
       <div class="panel">
         <h2 style="margin-top:0">${vscode.l10n.t('Time per day · 30 d')}</h2>
@@ -498,7 +622,7 @@ function render(
         <div class="legend">
           <span><i class="sw-int"></i>${vscode.l10n.t('User')}</span>
           <span><i class="sw-agent"></i>${vscode.l10n.t('AI agents')}</span>
-          <span><i class="sw-idle"></i>${vscode.l10n.t('Waiting')}</span>
+          <span><i class="sw-idle"></i>${vscode.l10n.t('Other tracked time')}</span>
         </div>
         ${est > 0 ? `<div style="color:var(--muted);font-size:10.5px;margin-top:4px">${vscode.l10n.t('Estimated days: approximate split (60/40), no measured focus/idle.')}</div>` : ''}
       </div>
@@ -513,14 +637,14 @@ function render(
     </div>
   </section>
 
-  <section>
+  <section id="project-details">
     <h2>${langSourceLabel}</h2>
     <div class="panel">
       ${langBars || emptyNote(vscode.l10n.t('No editor edits measured yet — reconstructed history does not cover this detail. This section fills in with usage.'))}
     </div>
   </section>
 
-  <section>
+  <section id="agents">
     <h2>${vscode.l10n.t('AI agents · full history')}</h2>
     ${agentBlocks || `<div class="panel">${emptyNote(vscode.l10n.t('No Claude Code / Codex CLI session detected for this project.'))}</div>`}
   </section>
@@ -552,15 +676,29 @@ function render(
 
   <script nonce="${nonce}">
     const api = acquireVsCodeApi();
-    document.getElementById('refresh').addEventListener('click', () => api.postMessage({ type: 'refresh' }));
+    const savedState = api.getState() || {};
+    if (Number.isFinite(savedState.scrollY)) window.scrollTo(0, savedState.scrollY);
+    window.addEventListener('scroll', () => api.setState({ scrollY: window.scrollY }), { passive: true });
+    document.getElementById('refresh').addEventListener('click', () => {
+      api.setState({ scrollY: window.scrollY });
+      api.postMessage({ type: 'refresh' });
+    });
+    document.getElementById('billByFeature').addEventListener('click', () => api.postMessage({ type: 'billByFeature' }));
+    document.getElementById('openDataFolder').addEventListener('click', () => api.postMessage({ type: 'openDataFolder' }));
     const months = ${JSON.stringify(months)};
     const selectedMonth = ${JSON.stringify(selectedMonth)};
     const mi = months.findIndex((m) => m.year === selectedMonth.year && m.month === selectedMonth.month);
     document.getElementById('monthPrev')?.addEventListener('click', () => {
-      if (mi < months.length - 1) api.postMessage({ type: 'setMonth', ...months[mi + 1] });
+      if (mi < months.length - 1) {
+        api.setState({ scrollY: window.scrollY });
+        api.postMessage({ type: 'setMonth', ...months[mi + 1] });
+      }
     });
     document.getElementById('monthNext')?.addEventListener('click', () => {
-      if (mi > 0) api.postMessage({ type: 'setMonth', ...months[mi - 1] });
+      if (mi > 0) {
+        api.setState({ scrollY: window.scrollY });
+        api.postMessage({ type: 'setMonth', ...months[mi - 1] });
+      }
     });
     // affiche directement les données/colonnes les plus récentes quand ça déborde
     document.querySelectorAll('.auto-scroll-end').forEach((el) => {
@@ -582,6 +720,7 @@ function render(
 }
 
 function kpiRow(rollups: Record<string, Rollup>): string {
+  const d = rollups.day;
   const w = rollups.week;
   const a = rollups.all;
   const cost = Object.values(a.agents).reduce((s, x) => s + (x.costEstimateUSD ?? 0), 0);
@@ -591,6 +730,7 @@ function kpiRow(rollups: Record<string, Rollup>): string {
   const tokens = Object.values(a.agents).reduce((s, x) => s + x.input + x.output, 0);
 
   const items: Array<[string, string, string]> = [
+    [vscode.l10n.t('Time · 24 h'), fmtDur(d.time.durationMs), vscode.l10n.t('{0} sessions', d.time.sessions)],
     [vscode.l10n.t('Time · 7 d'), fmtDur(w.time.durationMs), vscode.l10n.t('{0} sessions', w.time.sessions)],
     [
       vscode.l10n.t('Time · total'),
@@ -600,6 +740,13 @@ function kpiRow(rollups: Record<string, Rollup>): string {
     [vscode.l10n.t('Agent alone · 7 d'), fmtDur(w.time.agentOnlyMs), pctOf(w.time.agentOnlyMs, w.time.durationMs)],
     [vscode.l10n.t('Commits · 7 d'), String(w.git.commits), `+${w.git.insertions} / −${w.git.deletions}`],
   ];
+  if (a.time.estimatedMs > 0) {
+    items.push([
+      vscode.l10n.t('Reconstructed time · total'),
+      fmtDur(a.time.estimatedMs),
+      pctOf(a.time.estimatedMs, a.time.durationMs),
+    ]);
+  }
   if (tokens > 0) {
     items.push([
       vscode.l10n.t('Tokens (excl. cache) · total'),

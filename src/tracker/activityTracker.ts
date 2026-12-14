@@ -63,7 +63,7 @@ export class ActivityTrackerVS {
     );
 
     this.tickTimer = setInterval(() => this.doTick(), TICK_MS);
-    this.hbTimer = setInterval(() => void this.saveHeartbeat(), HEARTBEAT_MS);
+    this.hbTimer = setInterval(() => void this.saveHeartbeat().catch((e) => log(`heartbeat failed: ${e}`)), HEARTBEAT_MS);
     // premier tick immédiat pour ouvrir la session si on démarre en travaillant
     this.doTick();
   }
@@ -84,7 +84,8 @@ export class ActivityTrackerVS {
     if (flushed) {
       void this.emitter
         .emitAt('session', new Date(flushed.endedAt).toISOString(), flushed.payload, `session:${flushed.sessionId}:0`)
-        .then(() => this.store.clearHeartbeat());
+        .then(() => this.store.clearHeartbeat())
+        .catch((e) => log(`session flush failed: ${e}`));
     }
     // met à jour le sessionId courant pour que les autres trackers rattachent leurs events
     const open = this.core.current();

@@ -8,6 +8,7 @@
   "command.openDataFolder.title": "Project Timeline: Open Data Folder",
   "command.recomputeRollups.title": "Project Timeline: Recompute Rollups",
   "configuration.title": "Project Timeline",
+  "configuration.storageMode.description": "Where to save data (reload the window after changing): in the project and ignored by Git locally, in the project and visible to Git for manual commits, or in the legacy global extension folder.",
   "configuration.idleTimeoutMinutes.description": "Tolerance window (minutes) after the last editor interaction. Past this delay with no interaction, no active agent, and the window not staying in the foreground, the session is closed.",
   "configuration.agentGraceMinutes.description": "An agent (Claude Code / Codex CLI) is considered active until N minutes after its last write to its session file.",
   "configuration.suspendOnScreenLock.description": "Close the session when the window has been unfocused for a long time, even if an agent is running.",
@@ -15,5 +16,15 @@
   "configuration.fileEditFlushSeconds.description": "Aggregation window for per-file edits before emitting a file_edit event.",
   "configuration.diagnosticsDebounceSeconds.description": "Debounce for diagnostics snapshots (errors / warnings).",
   "configuration.claudeProjectsDir.description": "Claude Code sessions directory. Empty = ~/.claude/projects.",
-  "configuration.codexSessionsDir.description": "Codex CLI sessions directory. Empty = ~/.codex/sessions."
+  "configuration.codexSessionsDir.description": "Codex CLI sessions directory. Empty = ~/.codex/sessions.",
+  "command.billByFeature.title": "Project Timeline: Bill by Feature",
+  "configuration.billing.hourlyRate.description": "Hourly rate used by “Bill by Feature”. 0 = show time only, without amounts. Can be set per project in the workspace settings.",
+  "configuration.billing.currency.description": "Currency code (ISO 4217), for example EUR, CHF or USD.",
+  "configuration.billing.timeBasis.description": "Which tracked time is billable.",
+  "configuration.billing.timeBasis.active": "You are interacting with the editor, or an AI agent is working. Excludes idle time.",
+  "configuration.billing.timeBasis.tracked": "The whole session, including tolerated idle time.",
+  "configuration.billing.timeBasis.interaction": "Only your own editor interaction. Excludes agents working alone.",
+  "configuration.billing.roundingMinutes.description": "Round each feature to the nearest multiple of N minutes (for example 15).",
+  "configuration.localAi.endpoint.description": "Address of the local Ollama server. Only addresses on this machine are accepted.",
+  "configuration.localAi.model.description": "Ollama model used to identify features, for example gemma3:12b. Empty = ask on each analysis."
 }

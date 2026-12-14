@@ -8,6 +8,7 @@
   "command.openDataFolder.title": "Project Timeline: Ouvrir le dossier de données",
   "command.recomputeRollups.title": "Project Timeline: Recalculer les agrégats",
   "configuration.title": "Project Timeline",
+  "configuration.storageMode.description": "Emplacement des données (recharger la fenêtre après modification) : dans le projet et ignorées localement par Git, dans le projet et visibles par Git pour un commit manuel, ou dans l'ancien dossier global de l'extension.",
   "configuration.idleTimeoutMinutes.description": "Fenêtre de tolérance (minutes) après la dernière interaction éditeur. Passé ce délai sans interaction, sans agent actif et sans que la fenêtre reste au premier plan, la session est clôturée.",
   "configuration.agentGraceMinutes.description": "Un agent (Claude Code / Codex CLI) est considéré actif jusqu'à N minutes après sa dernière écriture dans son fichier de session.",
   "configuration.suspendOnScreenLock.description": "Clôturer la session quand la fenêtre perd le focus depuis longtemps, même si un agent tourne.",
@@ -15,5 +16,15 @@
   "configuration.fileEditFlushSeconds.description": "Fenêtre d'agrégation des éditions par fichier avant d'émettre un événement file_edit.",
   "configuration.diagnosticsDebounceSeconds.description": "Anti-rebond des snapshots de diagnostics (erreurs / avertissements).",
   "configuration.claudeProjectsDir.description": "Répertoire des sessions Claude Code. Vide = ~/.claude/projects.",
-  "configuration.codexSessionsDir.description": "Répertoire des sessions Codex CLI. Vide = ~/.codex/sessions."
+  "configuration.codexSessionsDir.description": "Répertoire des sessions Codex CLI. Vide = ~/.codex/sessions.",
+  "command.billByFeature.title": "Project Timeline: Facturer par fonctionnalité",
+  "configuration.billing.hourlyRate.description": "Taux horaire utilisé par « Facturer par fonctionnalité ». 0 = temps seul, sans montant. Peut être défini par projet dans les paramètres de l'espace de travail.",
+  "configuration.billing.currency.description": "Code de la devise (ISO 4217), par exemple EUR, CHF ou USD.",
+  "configuration.billing.timeBasis.description": "Quel temps suivi est facturable.",
+  "configuration.billing.timeBasis.active": "Tu interagis avec l'éditeur ou un agent IA travaille. Exclut l'inactivité.",
+  "configuration.billing.timeBasis.tracked": "Toute la session, y compris l'inactivité tolérée.",
+  "configuration.billing.timeBasis.interaction": "Uniquement ta propre interaction avec l'éditeur. Exclut les agents qui travaillent seuls.",
+  "configuration.billing.roundingMinutes.description": "Arrondit chaque fonctionnalité au multiple de N minutes le plus proche (par exemple 15).",
+  "configuration.localAi.endpoint.description": "Adresse du serveur Ollama local. Seules les adresses de cette machine sont acceptées.",
+  "configuration.localAi.model.description": "Modèle Ollama utilisé pour identifier les fonctionnalités, par exemple gemma3:12b. Vide = demander à chaque analyse."
 }

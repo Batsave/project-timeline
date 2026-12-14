@@ -9,6 +9,15 @@ const REFRESH_MS = 5_000;
 export class StatusBar {
   private item: vscode.StatusBarItem;
   private timer?: NodeJS.Timeout;
+  private refreshing = false;
+  private cached?: {
+    events: Awaited<ReturnType<Store['readAllEvents']>>;
+    dayKey: string;
+    calculatedAt: number;
+    day: Rollup;
+    week: Rollup;
+    all: Rollup;
+  };
 
   constructor(private store: Store) {
     this.item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -22,13 +31,22 @@ export class StatusBar {
   }
 
   private async refresh(): Promise<void> {
+    if (this.refreshing) return;
+    this.refreshing = true;
     try {
       const events = await this.store.readAllEvents();
       const project = currentProjectName();
       const now = Date.now();
-      const day = computeRollup(events, project, 'day', now);
-      const week = computeRollup(events, project, 'week', now);
-      const all = computeRollup(events, project, 'all', now);
+      const dayKey = new Date(now).toDateString();
+      if (!this.cached || this.cached.events !== events || this.cached.dayKey !== dayKey || now - this.cached.calculatedAt > 60_000) {
+        this.cached = {
+          events, dayKey, calculatedAt: now,
+          day: computeRollup(events, project, 'day', now),
+          week: computeRollup(events, project, 'week', now),
+          all: computeRollup(events, project, 'all', now),
+        };
+      }
+      const { day, week, all } = this.cached;
 
       const claude = day.agents.claude?.turns ?? 0;
       const codex = day.agents.codex?.turns ?? 0;
@@ -46,6 +64,8 @@ export class StatusBar {
     } catch {
       this.item.text = '$(clock) Project Timeline';
       this.item.tooltip = vscode.l10n.t('Project Timeline — click for the dashboard');
+    } finally {
+      this.refreshing = false;
     }
   }
 
@@ -67,12 +87,12 @@ function buildTooltip(project: string, day: Rollup, week: Rollup, all: Rollup): 
 
   md.appendMarkdown(`**${escapeMd(project)}**\n\n`);
 
-  md.appendMarkdown(`**${vscode.l10n.t('Today')}**\n\n`);
+  md.appendMarkdown(`**${vscode.l10n.t('Last 24 hours')}**\n\n`);
   md.appendMarkdown(periodSummaryTable(day));
 
   const agents = Object.entries(day.agents);
   if (!agents.length) {
-    md.appendMarkdown(`$(circle-slash) ${vscode.l10n.t('No active agent today')}\n\n`);
+    md.appendMarkdown(`$(circle-slash) ${vscode.l10n.t('No agent activity in the last 24 hours')}\n\n`);
   }
 
   md.appendMarkdown('---\n\n');
